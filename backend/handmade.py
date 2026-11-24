@@ -8,20 +8,12 @@ profile = {
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        print(self.headers)          # 收到的请求头
-        print(self.client_address) 
-        if self.path == "/api/profile":
+        if  self.path == "/api/profile":
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")  
             self.end_headers()
             body = json.dumps(profile, ensure_ascii=False)  # ensure_ascii=False：让中文原样输出
             self.wfile.write(body.encode("utf-8"))
-        elif self.path == "/hello":
-            self.send_response(200)
-            self.send_header("Content-Type", "text/plain; charset=utf-8")   # ← 一会儿改成 text/plain 再试
-            self.end_headers()
-            self.wfile.write("<h1>你好，HTTP</h1>".encode("utf-8"))
-
         else:
             self.send_response(404)
             self.end_headers()
