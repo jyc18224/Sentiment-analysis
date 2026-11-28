@@ -1,0 +1,41 @@
+name: deploy
+
+# 最简版：只做「构建 → 上传」最小闭环，先跑通，再按需加备份/自检
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 取代码
+        uses: actions/checkout@v4
+
+      - name: 装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: 装依赖
+        run: npm ci
+
+      - name: 构建
+        run: npm run build
+        env:
+          NEXT_PUBLIC_API_BASE: /api
+          NEXT_TELEMETRY_DISABLED: '1'
+
+      - name: 上传到服务器
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/k
+          chmod 600 ~/.ssh/k
+          ssh-keyscan -H "${{ secrets.SSH_HOST }}" >> ~/.ssh/known_hosts 2>/dev/null
+          rsync -az --delete -e "ssh -i ~/.ssh/k -o ConnectTimeout=30" \
+                out/ "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}:/home/ubuntu/zero-to-tech/out/"
+          echo "上传完成，首页状态码：$(curl -s -o /dev/null -w '%{http_code}' http://${{ secrets.SSH_HOST }}/)"
+
+# 只用 3 个 secret：SSH_HOST / SSH_USER / SSH_PRIVATE_KEY（默认 22 端口）
