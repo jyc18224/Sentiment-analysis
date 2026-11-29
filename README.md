@@ -1,109 +1,174 @@
-# 文字实验室
+# zero-to-tech
 
-一个中文文本分析小工具：输入一段话，给出情感倾向评分和全文拼音，
-并把每次分析的结果存下来，各人只看得到自己的那一份。
+个人站点 ＋「文字实验室」：前端 Next.js 静态导出，后端 FastAPI ＋ SQLite（拼音、情绪分析）。
+Nginx 托管前端静态文件，`/api/` 反代到本机 FastAPI；**前端构建在 GitHub Actions 上完成，服务器不装 Node、不跑 build**。
 
-零到全栈课程的贯穿项目。
-
-## 技术栈
-
-- 前端：Next.js（静态导出）＋ React
-- 后端：FastAPI ＋ uvicorn
-- 分析：snownlp（情感）、pypinyin（注音）
-- 存储：SQLite
-- 线上：Nginx
-
-## 本地跑起来
-
-需要：Node.js 18+、Python 3.10+
-
-**后端**
-
-```bash
-cd backend
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env          # 按下面「配置说明」填好
-fastapi dev                   # → http://localhost:8000
-```
-
-**前端**（另开一个终端）
-
-```bash
-npm install
-cp .env.example .env.local    # 按下面「配置说明」填好
-npm run dev                   # → http://localhost:3000
-```
+本地开发：`npm install && npm run dev`，`.env.local` 填 `NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8000`；后端 `cd backend && .venv/bin/fastapi dev`。
 
 ## 部署到服务器
 
-前提：服务器上已装好 Python 3.10+、Node.js 18+ 和 Nginx，
-且 Nginx 的站点根目录已指向本项目的 `out/`、监听 80 端口。
+前提：服务器装好 Python 3.10+ 和 Nginx。**不需要装 Node.js**。
 
 **1. 拉取代码**
 
 ```bash
-cd ~/zero-to-tech
-git pull
+sudo mkdir -p /home/ubuntu/zero-to-tech
+sudo chown ubuntu:ubuntu /home/ubuntu/zero-to-tech
+sudo -u ubuntu git clone git@github.com:jyc18224/zero-to-tech.git /home/ubuntu/zero-to-tech
 ```
 
-**2. 前端：装依赖、写配置、构建**
+**2. 后端：建环境、装依赖、写配置**
 
 ```bash
-npm install
-cp .env.example .env.production   # 按下面「配置说明」填好
-npm run build                     # 产物进 out/，由 Nginx 提供服务
+cd /home/ubuntu/zero-to-tech/backend
+python3 -m venv --prompt=zero-to-tech .venv      # 首次部署才需要
+.venv/bin/pip install -r requirements.txt
+cp .env.example .env                              # 按「配置说明」填好
 ```
 
-**3. 后端：建环境、装依赖、写配置**
+**3. 后端：委托给 systemd**（首次部署才需要）
+
+新建 `/etc/systemd/system/zero-backend.service`：
+
+```ini
+[Unit]
+Description=zero-to-tech backend
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/zero-to-tech/backend
+EnvironmentFile=/home/ubuntu/zero-to-tech/backend/.env
+ExecStart=/home/ubuntu/zero-to-tech/backend/.venv/bin/fastapi run
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+```
 
 ```bash
-cd backend
-python3 -m venv --prompt=zero-to-tech .venv   # 首次部署才需要
-source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env              # 按下面「配置说明」填好
+sudo systemctl daemon-reload
+sudo systemctl enable --now zero-backend
+systemctl status zero-backend --no-pager | head -5   # 看到 active (running) 就对了
 ```
 
-**4. 后端：在后台跑起来**
+**4. Nginx：静态文件 ＋ `/api/` 反向代理**（首次部署才需要）
+
+编辑 `/etc/nginx/sites-enabled/default`：
+
+```nginx
+server {
+    listen 80 default_server;
+    server_name _;
+
+    root /home/ubuntu/zero-to-tech/out;
+    index index.html;
+
+    location / {
+        try_files $uri $uri.html $uri/ =404;      # /text-lab → text-lab.html
+    }
+
+    location /api/ {
+        proxy_pass http://127.0.0.1:8000;         # 末尾不要加斜杠
+        proxy_set_header Host            $host;
+        proxy_set_header X-Real-IP       $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+}
+```
 
 ```bash
-nohup .venv/bin/fastapi run > backend.log 2>&1 &
+sudo nginx -t && sudo systemctl reload nginx
 ```
 
-`fastapi run` 是生产模式，监听 `0.0.0.0:8000`；`nohup ... &` 让它在
-SSH 断开后继续运行，日志写进 `backend.log`。
-
-查看日志、停止服务：
+**5. 目录权限**（首次部署必做）
 
 ```bash
-tail -f backend.log           # 看日志
-ps aux | grep fastapi         # 找到进程号
-kill 进程号                    # 停掉
+sudo chown -R ubuntu:ubuntu /home/ubuntu/zero-to-tech
 ```
 
-**5. 放行 8000 端口**
+服务以 `ubuntu` 运行，代码和数据库就必须归 `ubuntu`。漏掉这步，页面能打开、但提交分析会报
+`attempt to write a readonly database`——因为 SQLite 还要在数据库所在目录里写 journal 文件。
 
-去云平台控制台的安全组 / 防火墙，放行 8000 端口（80 端口应该已经放行）。
+**6. 安全组 / 防火墙**
 
-**6. 验证**
+只放行 **22（SSH）** 和 **80（HTTP）**。**8000 不要放行**——后端只监听 `127.0.0.1`，由 Nginx 转发。
 
-浏览器访问 `http://服务器IP`，打开文字实验室做一次分析，再看历史记录。
-换一个浏览器（或无痕窗口）再试一次，两边的历史记录应该是互相看不到的。
+**7. 首次上线前端**
+
+推一次代码到 `master`，由 CI 构建并部署（见下一节）；然后在浏览器访问 `http://服务器IP`，做一次分析、看一眼历史记录。
+
+## CI/CD：推送即部署
+
+`.github/workflows/deploy.yml`，push 到 `master` 自动执行：
+
+- **CI**：GitHub 临时容器里 `npm ci` → `npm run build`，产出 `out/`
+- **CD**：备份线上 `out.prev` → `rsync` 到 `/home/ubuntu/zero-to-tech/out/` → `curl` 冒烟测试
+
+仓库 `Settings → Secrets and variables → Actions` 需要 3 个 secret：
+
+| Secret | 值 |
+|---|---|
+| `SSH_HOST` | 服务器 IP |
+| `SSH_USER` | `ubuntu` |
+| `SSH_PRIVATE_KEY` | 部署专用 ed25519 私钥全文 |
+
+对应公钥装在服务器的 `/home/ubuntu/.ssh/authorized_keys`（`chmod 600`）。
 
 ## 配置说明
 
-配置文件不进 Git，请照着 `.env.example` 自己建一份。
+| 变量 | 位置 | 线上值 |
+|---|---|---|
+| `NEXT_PUBLIC_API_BASE_URL` | 前端，构建期注入 | **留空**（留空即请求同源 `/api/...`） |
+| `ALLOWED_ORIGINS` | `backend/.env` | 前后端同源，正常访问用不到；仅本地开发需要 |
 
-**前端**：开发用 `.env.local`，生产构建用 `.env.production`
+`NEXT_PUBLIC_*` 会被编译进 JS，所以 CI 在构建前写一份 `.env.production`：
 
-| 键 | 说明 | 本地 | 线上 |
-| --- | --- | --- | --- |
-| `NEXT_PUBLIC_API_BASE_URL` | 后端接口地址 | `http://localhost:8000` | `http://服务器IP:8000` |
+```yaml
+- run: printf 'NEXT_PUBLIC_API_BASE_URL=\n' > .env.production
+```
 
-**后端**：`backend/.env`
+两点必须守住：**变量名要和代码一致**（代码读的是 `NEXT_PUBLIC_API_BASE_URL`，少一个 `_URL` 会让请求变成 `/undefined/api/analyze`）；**值不能填 `/api`**，否则会拼成 `/api/api/analyze`。
 
-| 键 | 说明 | 本地 | 线上 |
-| --- | --- | --- | --- |
-| `ALLOWED_ORIGINS` | 允许跨源访问的前端地址，多个用逗号隔开 | `http://localhost:3000` | `http://服务器IP`（不带端口） |
+## 日常发布
+
+前端改动，不用登服务器：
+
+```bash
+git push            # CI 自动构建并部署，1 分钟左右生效
+```
+
+后端改动：
+
+```bash
+cd ~/zero-to-tech && git pull
+sudo systemctl restart zero-backend
+```
+
+回滚前端（部署前会自动留 `out.prev`）：
+
+```bash
+cd /home/ubuntu/zero-to-tech
+mv out out.new && mv out.prev out && mv out.new out.prev
+```
+
+## 常用运维命令
+
+```bash
+sudo systemctl status zero-backend     # 看状态
+sudo systemctl restart zero-backend    # 重启
+sudo systemctl stop zero-backend       # 停掉
+journalctl -u zero-backend -f          # 实时看日志（Ctrl+C 退出）
+journalctl -u zero-backend -n 50       # 看最后 50 行
+
+sudo nginx -t                          # 改完 Nginx 配置先验语法
+sudo systemctl reload nginx            # 再让它重读
+
+curl -sI localhost | head -3                          # 静态页是否正常
+curl -s -o /dev/null -w '%{http_code}\n' localhost/api/profile   # 反代是否通
+```
+
+排错先看响应头的 `Server`：`uvicorn` 说明是应用抛异常，去 `journalctl` 找 traceback 末行；`nginx` 说明请求压根没到后端，查 `location` 与产物路径。
