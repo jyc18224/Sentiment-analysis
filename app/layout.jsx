@@ -18,6 +18,15 @@ import "../css/responsive.css";
 export const metadata = {
   title: "zero to tech",
   description: "个人主页 + 文字实验室",
+  icons: {
+    // url 一律以 "/" 开头：public/ 里的文件就站在站点根，路由再深也不会错位。
+    // 顺序不代表优先级，浏览器是按 type 和 sizes 自己挑的。
+    icon: [
+      { url: "/favicon.ico", type: "image/x-icon" },
+      { url: "/icon-192.png", type: "image/png", sizes: "192x192" },
+    ],
+    apple: [{ url: "/apple-touch-icon.png", sizes: "180x180" }],
+  },
 };
 
 export default function RootLayout({ children }) {
