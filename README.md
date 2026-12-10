@@ -93,11 +93,42 @@ sudo chown -R ubuntu:ubuntu /home/ubuntu/zero-to-tech
 服务以 `ubuntu` 运行，代码和数据库就必须归 `ubuntu`。漏掉这步，页面能打开、但提交分析会报
 `attempt to write a readonly database`——因为 SQLite 还要在数据库所在目录里写 journal 文件。
 
-**6. 安全组 / 防火墙**
+**6. 域名与 HTTPS**（首次部署才需要）
+
+1. 在域名控制台加两条 A 记录：主机记录分别填 `@` 和 `www`，记录值都填服务器 IP（服务器在中国大陆的，要先完成 ICP 备案）
+2. 给网站单独建一份以域名命名的配置，`default` 只留作兜底：
+
+   ```bash
+   sudo cp /etc/nginx/sites-available/default /etc/nginx/sites-available/example.com
+   sudo vim /etc/nginx/sites-available/example.com
+   sudo vim /etc/nginx/sites-available/default
+   sudo ln -s /etc/nginx/sites-available/example.com /etc/nginx/sites-enabled/
+   sudo nginx -t && sudo systemctl reload nginx
+   ```
+
+   - `example.com`：两行 `listen` 去掉 `default_server`，`server_name _;` 改成 `server_name example.com www.example.com;`，再加一行 `access_log /var/log/nginx/example.com.access.log;`
+   - `default`：整个换成兜底块——`listen 80 default_server;`、`listen [::]:80 default_server;`、`server_name _;`、`return 404;`
+
+3. 安装 certbot，签发证书（两个域名都要选上，直接回车即全选）：
+
+   ```bash
+   sudo snap install --classic certbot
+   sudo ln -s /snap/bin/certbot /usr/bin/certbot
+   sudo certbot --nginx
+   sudo certbot renew --dry-run      # 彩排一次续期，跑通就不用管了
+   ```
+
+
+**7. 安全组 / 防火墙**
 
 只放行 **22（SSH）** 和 **80（HTTP）**。**8000 不要放行**——后端只监听 `127.0.0.1`，由 Nginx 转发。
 
-**7. 首次上线前端**
+**8. 验证**
+
+浏览器访问 `https://example.com`，地址栏不再标"不安全"；再敲 `http://` 开头的，应该自动跳到 `https://`。做一次分析、看一眼历史记录。
+
+
+**9. 首次上线前端**
 
 推一次代码到 `master`，由 CI 构建并部署（见下一节）；然后在浏览器访问 `http://服务器IP`，做一次分析、看一眼历史记录。
 
