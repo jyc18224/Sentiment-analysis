@@ -1,6 +1,7 @@
 name: deploy
 
-# 最简版：只做「构建 → 上传」最小闭环，先跑通，再按需加备份/自检
+# 构建 → 上传。
+# 服务器相关的值全部走 Secrets：换机器只改 Settings，不改这里的代码。
 on:
   push:
     branches: [master]
@@ -9,6 +10,11 @@ on:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    env:
+      # 换服务器/换端口时，在 Settings → Secrets 里加同名项即可覆盖下面两个默认值
+      SSH_PORT: ${{ secrets.SSH_PORT || '22' }}
+      DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || '/home/ubuntu/zero-to-tech/out' }}
+      SMOKE_URL: ${{ secrets.SMOKE_URL || format('http://{0}/', secrets.SSH_HOST) }}
     steps:
       - name: 取代码
         uses: actions/checkout@v4
@@ -30,15 +36,68 @@ jobs:
         env:
           NEXT_TELEMETRY_DISABLED: '1'
 
+      # 先把「密钥是否齐全、格式是否合法、要连到哪」全部打出来，
+      # 免得真正失败时只剩一句 Permission denied，看不出是地址错了还是钥匙错了。
+      - name: 部署前置自检
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          set -u
+          test -n "$SSH_HOST"        || { echo "::error::Secret SSH_HOST 为空或未配置"; exit 1; }
+          test -n "$SSH_USER"        || { echo "::error::Secret SSH_USER 为空或未配置"; exit 1; }
+          test -n "$SSH_PRIVATE_KEY" || { echo "::error::Secret SSH_PRIVATE_KEY 为空或未配置"; exit 1; }
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+
+          # 私钥被粘贴坏（丢换行、丢了 BEGIN/END 头尾）会在这里就暴露
+          ssh-keygen -lf ~/.ssh/deploy_key \
+            || { echo "::error::SSH_PRIVATE_KEY 不是合法私钥，检查是否复制了全文（含 BEGIN/END 两行）"; exit 1; }
+
+          echo "登录目标：${SSH_USER}@${SSH_HOST}:${SSH_PORT}"
+          echo "部署目录：${DEPLOY_PATH}"
+          echo "待传产物：$(du -sh out | cut -f1) / $(find out -type f | wc -l) 个文件"
 
       - name: 上传到服务器
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
         run: |
-          mkdir -p ~/.ssh
-          printf '%s\n' "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/k
-          chmod 600 ~/.ssh/k
-          ssh-keyscan -H "${{ secrets.SSH_HOST }}" >> ~/.ssh/known_hosts 2>/dev/null
-          rsync -az --delete -e "ssh -i ~/.ssh/k -o ConnectTimeout=30" \
-                out/ "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}:/home/ubuntu/zero-to-tech/out/"
-          echo "上传完成，首页状态码：$(curl -s -o /dev/null -w '%{http_code}' http://${{ secrets.SSH_HOST }}/)"
+          set -euo pipefail
+          # BatchMode=yes：绝不交互提问，失败立刻报错退出，而不是卡住等输入
+          # accept-new：首次连接自动记指纹；指纹变了会明确报 Host key verification failed
+          # 注意：-i 的路径写成 $HOME 而不是 ~，放进变量后 shell 不会再展开 ~
+          SSHO="-p ${SSH_PORT} -i ${HOME}/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15"
 
-# 只用 3 个 secret：SSH_HOST / SSH_USER / SSH_PRIVATE_KEY（默认 22 端口）
+          echo "== 1/4 能否登录 =="
+          ssh $SSHO "${SSH_USER}@${SSH_HOST}" 'whoami; hostname' || {
+            echo "::error::SSH 登录失败。对照上一行：resolve/refused/timeout=地址或端口不对；Permission denied=公钥没装到新机器；Host key verification failed=机器换过但指纹对不上"
+            exit 1
+          }
+
+          echo "== 2/4 目标目录存在且可写 =="
+          ssh $SSHO "${SSH_USER}@${SSH_HOST}" "mkdir -p '${DEPLOY_PATH}' && test -w '${DEPLOY_PATH}'" || {
+            echo "::error::${DEPLOY_PATH} 建不了或不可写。换过机器的话，先确认该用户的家目录/权限，再看是不是还留着 /home/ubuntu 这种旧路径"
+            exit 1
+          }
+
+          echo "== 3/4 保留上一版（out.prev）=="
+          ssh $SSHO "${SSH_USER}@${SSH_HOST}" "cd '${DEPLOY_PATH}/..' && rm -rf out.prev && cp -a out out.prev" || true
+
+          echo "== 4/4 rsync 同步 =="
+          rsync -az --delete -e "ssh $SSHO" out/ "${SSH_USER}@${SSH_HOST}:${DEPLOY_PATH}/"
+          echo "已同步：${SSH_USER}@${SSH_HOST}:${DEPLOY_PATH}"
+
+      - name: 冒烟测试
+        run: |
+          set +e
+          code=$(curl -sS -m 15 -o /dev/null -w '%{http_code}' "$SMOKE_URL")
+          echo "GET ${SMOKE_URL} → ${code}"
+          case "$code" in
+            200|301|302|308) echo "线上可访问" ;;
+            000) echo "::error::连不上 ${SMOKE_URL}：域名解析未生效，或 80/443 未放行"; exit 1 ;;
+            *)   echo "::error::${SMOKE_URL} 返回 ${code}：多半是 nginx 的 root 不等于 ${DEPLOY_PATH}"; exit 1 ;;
+          esac
