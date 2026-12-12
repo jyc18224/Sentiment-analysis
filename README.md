@@ -149,6 +149,32 @@ sudo chown -R ubuntu:ubuntu /home/ubuntu/zero-to-tech
 
 对应公钥装在服务器的 `/home/ubuntu/.ssh/authorized_keys`（`chmod 600`）。
 
+### 换服务器 / 换域名时，这些地方要一起改
+
+CI 里的地址全来自 Secrets，**改地址不用改代码**；但服务器那一侧的路径、用户、证书不会自己跟着变，必须逐项对齐：
+
+| # | 位置 | 要改什么 |
+|---|---|---|
+| 1 | GitHub → Settings → Secrets and variables → **Actions / Secrets** | `SSH_HOST`（新 IP 或域名）、`SSH_USER`（新机器的登录用户；RainYun 这类镜像通常只有 `root`）、`SSH_PRIVATE_KEY`（新机器要重新装公钥） |
+| 2 | 同上 → **Variables** 页签 | 只有用 `vars.*` 时才生效，本项目走的是 Secrets 同名项，别两处混填 |
+| 3 | **Environment secrets** | 仅当 workflow 里写了 `environment: xxx` 才存在；换机时最容易被忘掉的一层，本项目未使用 |
+| 4 | 新服务器 `~/.ssh/authorized_keys` | 追加 `.pub` 内容；`chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys`；用 root 登录还要确认 `sshd_config` 允许 `PermitRootLogin prohibit-password` |
+| 5 | `deploy.yml` 的 `env` 默认值 | `SSH_PORT` / `DEPLOY_PATH` / `SMOKE_URL` 的兜底值是按旧机器写的；新机器只要加同名 Secret 就覆盖，兜底值也建议一起改掉 |
+| 6 | 新服务器上的目标目录 | `mkdir -p $DEPLOY_PATH` 并把属主改成部署用户；`rsync --delete` 会删掉该目录里多出来的文件 |
+| 7 | nginx 的 `root` | 必须等于 `DEPLOY_PATH`。否则同步成功、页面还是旧的，最容易误判成"部署没生效" |
+| 8 | 后端 systemd unit | `User` / `WorkingDirectory` / `EnvironmentFile` / `ExecStart` 里所有 `/home/ubuntu/...` 都要换 |
+| 9 | DNS A 记录 ＋ 备案 | `@` 与 `www` 指向新 IP；大陆机房未备案会被拦在门口 |
+| 10 | 防火墙 / 安全组 | 放行 22（端口改过就放新端口）、80、443；8000 仍然不要放行 |
+
+换完按 1→4 的顺序验，哪一步断就是哪一类问题：
+
+```bash
+ssh -p <port> -i <key> <user>@<host> 'echo ok'                        # 1 能登录
+ssh -p <port> -i <key> <user>@<host> 'test -w <DEPLOY_PATH>'          # 2 目录可写
+rsync -avzn -e 'ssh -p <port> -i <key>' out/ <user>@<host>:<DEPLOY_PATH>/   # 3 干跑（-n 不落盘）
+curl -sI http://<host>/ | head -3                                     # 4 线上 200
+```
+
 ## 配置说明
 
 | 变量 | 位置 | 线上值 |

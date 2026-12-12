@@ -29,7 +29,10 @@ jobs:
         run: npm ci
 
       - name: 写入构建期环境变量
-        run: printf 'NEXT_PUBLIC_API_BASE_URL=\n' > .env.production
+        run: |
+          printf 'NEXT_PUBLIC_API_BASE_URL=\n' > .env.production
+          printf 'NEXT_PUBLIC_CLARITY_ID=%s\n' "${{ vars.CLARITY_ID }}" >> .env.production
+
 
       - name: 构建
         run: npm run build

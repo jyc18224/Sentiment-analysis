@@ -14,6 +14,7 @@ import "../css/nav.css";
 import "../css/cards.css";
 import "../css/lab.css";
 import "../css/responsive.css";
+import ClarityTag from "../components/ClarityTag";
 
 export const metadata = {
   title: "zero to tech",
@@ -33,6 +34,7 @@ export default function RootLayout({ children }) {
   return (
     <html lang="zh-CN">
       <body>
+        <ClarityTag />
         <div className="app-shell">
           <div className="page-shell">
             <main className="page-content">{children}</main>

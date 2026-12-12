@@ -56,7 +56,7 @@ export default function HomeView() {
           <p className="identity-value identity-quote">{data.identity.motto}</p>
         </div>
         <div className="identity-item">
-          <p className="section-kicker">正在学习</p>
+          <p className="section-kicker"></p>
           <p className="identity-value">{data.identity.learning}</p>
         </div>
       </article>
